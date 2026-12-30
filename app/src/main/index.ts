@@ -7,7 +7,9 @@ import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { keep, keptBookFrom, keptBookOut, keptFor, keptMine } from '../shared/kept'
-import { routeNews } from '../shared/route'
+import { gameRouteFrom, routeNews } from '../shared/route'
+import { mayClearStale } from '../shared/route-sync'
+import type { RefreshNotice } from '../shared/single-route'
 import type { GameMap } from '../shared/maps'
 import { burnt } from '../shared/hdr'
 import { startLooks } from './looks'
@@ -1130,6 +1132,7 @@ function createWindow(): void {
       const maps = route && made.state === 'ready' ? (JSON.parse(readFileSync(join(made.folder, MAPS_FILE), 'utf8')) as GameMap[]) : []
       const news = route && routeNews(route, maps, route.t ?? Date.now())
       send(addons, { pin: false, guidecmd: false, route: news ?? false, ...marks }, addonHearsFonts(gameFolder), true)
+      navigationSentAt = Date.now()
       return true
     } catch {
       return false // the way to the game is not there yet
@@ -1211,10 +1214,13 @@ function createWindow(): void {
   // Send to game: a point of the map becomes a pin in the game. The answer is the number of the
   // send, which the addon tells back on the strip once it has it, or what went wrong.
   type Sent = { seq: number } | { error: string }
+  let navigationSentAt = 0
   const sendParts = (parts: Record<string, unknown> | null): Sent => {
     if (!parts || !gameFolder) return { error: t('app.main.nothingToSend') }
     try {
-      return { seq: send(addonsFolder(gameFolder), parts, addonHearsFonts(gameFolder)).seq }
+      const sent = send(addonsFolder(gameFolder), parts, addonHearsFonts(gameFolder))
+      if ('route' in parts || 'pin' in parts) navigationSentAt = Date.now()
+      return { seq: sent.seq }
     } catch {
       return { error: t('app.main.cannotWrite') }
     }
@@ -1261,9 +1267,24 @@ function createWindow(): void {
     const sent = sendParts({ act: click.act })
     return 'error' in sent ? sent : { ...sent, t: click.t }
   })
+  // The window saw a route in the game that is not its own. Checked here against what the app keeps and what was written last.
+  asks('clear-stale-route', (asked: unknown): void => {
+    if (!gameFolder || typeof asked !== 'number' || gameBehind || paused || Date.now() - navigationSentAt < 5000) return
+    try {
+      const game = gameRouteFrom(link.snapshot().state.sections.route)
+      if (!game || game.t !== asked) return
+      const char = link.snapshot().state.sections.char as { name?: unknown } | undefined
+      if (typeof char?.name !== 'string' || (book.who && book.who !== char.name)) return
+      if (mayClearStale(kept.route, game.t, sentParts(addonsFolder(gameFolder)).route)) sendParts({ route: false })
+    } catch {
+      // looked at again later
+    }
+  })
   // The player sent the route, or a point, to the game: every screen plans its journey afresh. Not kept for a screen that opens later.
   asks('refresh-routes', (asked: unknown): void => {
-    const sent = asked === 'pin' ? 'pin' : 'route'
+    const pin = typeof asked === 'object' && asked ? pinFrom((asked as { pin?: unknown }).pin) : null
+    const route = typeof asked === 'object' && asked ? (asked as { route?: unknown }).route : undefined
+    const sent: RefreshNotice = pin && typeof route === 'string' && route.length <= 20000 ? { kind: 'pin', pin, route } : 'route'
     if (!win.isDestroyed()) win.webContents.send('refresh-routes', sent)
     lan?.tellNow('refresh-routes', sent)
   })

@@ -193,3 +193,20 @@ test('a whole send tells every part, also to an addon that has all but the last,
   send(addons, { far: 0 })
   expect(news()).toEqual({ id, seq: seq + 2, from: seq + 1, parts: { far: 0 } })
 })
+
+test('a route and an unfollow, or a point and the removal of a route, sent back to back both reach the game', () => {
+  const box = () => JSON.parse(readFileSync(join(addons, 'TwinmapForever_Signal', 'outbox.json'), 'utf8')) as { id: string; seq: number }
+  const start = box()
+  hear(addons, { id: start.id, seq: start.seq })
+  const route = { t: 100, at: 1, stops: [{ m: 1429, x: 42, y: 65, rx: 1, ry: 1, name: 'Goldshire' }] }
+  const first = send(addons, { route })
+  const second = send(addons, { unfollow: 101 })
+  expect(second.seq).toBe(first.seq + 1)
+  expect(news()).toMatchObject({ from: start.seq, parts: { route, unfollow: 101 } })
+  hear(addons, { id: start.id, seq: second.seq })
+
+  const pin = { ...PIN, t: 102 }
+  send(addons, { pin })
+  send(addons, { route: false })
+  expect(news()).toMatchObject({ from: second.seq, parts: { pin, route: false } })
+})

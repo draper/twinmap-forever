@@ -63,7 +63,7 @@
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
   import { journeyOf, type PlanAsk, type PlanLeg } from '../../shared/plan'
-  import { followWatch, holdOnTaxi, keepShown, linesOfPlan, planGoalOf, planStale, watchFollow, type LegLine } from '../../shared/single-route'
+  import { activeGoalOf, followWatch, hideGuideLine, holdOnTaxi, journeyDrawnOn, keepShown, linesOfPlan, nearPlace, planGoalOf, planStale, routeMarkOf, watchChosenPin, watchFollow, type LegLine } from '../../shared/single-route'
   import { ahead as restOf } from '../../shared/walk'
   import { TRAINER_KINDS, trainsFor } from '../../shared/trainers'
   import { className } from '../../shared/characters'
@@ -2503,7 +2503,22 @@
     const stopGoal = stop?.pin ? { pin: { ...stop.pin, name: stop.name }, continent: stop.continent, at: stop.at } : null
     const loose = gameFollows && pinOfMark(maps, gameFollows)
     const followed = loose && gameFollows ? { pin: gameFollows, continent: loose.continent, at: loose.at } : null
-    return planGoalOf(route, stopGoal, followed, followChosenSince)
+    return planGoalOf(route, stopGoal, followed, followChosenSince, chosenGoal)
+  })
+  // The point the player sent to the game, as every screen was told it: the goal before the game answers too.
+  const chosenGoal = $derived.by(() => {
+    const chosen = refresh.chosen
+    if (!chosen || chosen.route !== routeMarkOf(route) || (route.sent && route.next < route.stops.length)) return null
+    const on = pinOfMark(maps, chosen.pin)
+    return on ? { pin: chosen.pin, continent: on.continent, at: on.at } : null
+  })
+  $effect(() => {
+    const chosen = refresh.chosen
+    if (!chosen) return
+    const on = pinOfMark(maps, chosen.pin), follows = gameFollows && pinOfMark(maps, gameFollows)
+    const same = !!on && !!follows && (nearPlace(on, follows) || markPart(gameFollows!) === markPart(chosen.pin))
+    const next = watchChosenPin(chosen, route, live, same)
+    if (next !== chosen) refresh.chosen = next
   })
   // Whether the point the game follows by itself was chosen after the route of another addon came.
   // Only a change seen while the link was already live, and after the follow state was known, counts
@@ -2918,7 +2933,15 @@
   })
   // One active route: while the game has the route, or the journey goes to a point the player sent, the blue line of a
   // guide to another target is not drawn from the character. The guide's discs and the lines on from its step stay.
-  const routeIsActive = $derived((route.sent && route.next < route.stops.length) || (refresh.kind === 'pin' && !!gameFollows && !route.sent))
+  // When no line of the journey is drawn, the blue one to that same place stays.
+  const guideHidden = $derived.by(() => {
+    const active = activeGoalOf(route, chosenGoal)
+    if (!active || !me) return !!active
+    const here = me
+    const drawn = !inside && !(death?.ghost && back) && journeyDrawnOn(continent, here.continent, journeyGoal, ahead, walked,
+      (w) => restOf(w.points, here.units).rest.length, COLOURS.legs)
+    return hideGuideLine(active, guideTo, drawn && nearPlace(active, journeyGoal))
+  })
   const guideLayer = L.layerGroup()
   $effect(() => {
     guideLayer.clearLayers()
@@ -2927,7 +2950,7 @@
       for (const [color, weight] of [[COLOURS.edge, 7], [colour, 4]] as const) L.polyline(points, { color, weight, interactive: false, lineCap: 'round', ...(dotted && { dashArray: '0.1 10' }) }).addTo(guideLayer)
     }
     // Its lines have a filter of their own: without them the discs still say where the steps are.
-    if (layers.guideline && guideWalk && me?.continent === continent && !routeIsActive) line(restOf(guideWalk.points, me.units).rest.map(at), COLOURS.guide, false)
+    if (layers.guideline && guideWalk && me?.continent === continent && !guideHidden) line(restOf(guideWalk.points, me.units).rest.map(at), COLOURS.guide, false)
     if (layers.guideline) for (const leg of legLines(guideLegs)) line(leg, COLOURS.guideAhead, true)
     for (const s of [...steps].reverse()) {
       const size = s.current ? 26 : 21
@@ -3085,9 +3108,10 @@
       onsend={() => {
         if (!labelled?.pin) return Promise.resolve({ error: t('map.nothingToSend') })
         sentTo = keyOf(labelled.continent, labelled.units)
-        return window.twinmap.sendPin({ ...labelled.pin, name: pointName }).then((answer) => {
+        const pin = { m: labelled.pin.m, x: labelled.pin.x, y: labelled.pin.y, name: pointName }
+        return window.twinmap.sendPin(pin).then((answer) => {
           // One active route: a route the game has is taken away from it, and stays in Next stop, not sent.
-          if (!('error' in answer)) (onrelease?.(), routesSent('pin'))
+          if (!('error' in answer)) (onrelease?.(), routesSent({ kind: 'pin', pin, route: routeMarkOf(route) }))
           return answer
         })
       }}
