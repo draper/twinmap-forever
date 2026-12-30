@@ -57,12 +57,12 @@
   import Glyph from './Glyph.svelte'
   import { drop, gone, still } from './motion'
   import PointLabel from './PointLabel.svelte'
-  import { ARRIVE, legsBetween, noRoute, routeLegs, stopAt, type Route, type Stop } from '../../shared/route'
+  import { ARRIVE, legsBetween, noRoute, routeLegs, routeNews, stopAt, type Route, type Stop } from '../../shared/route'
   import { gatherLoop, LOOP_MINUTES, loopSpeed } from '../../shared/gather-loop'
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
   import { journeyOf, type PlanAsk, type PlanLeg } from '../../shared/plan'
-  import { keepShown, planGoalOf, planStale, type LegLine } from '../../shared/single-route'
+  import { followWatch, keepShown, planGoalOf, planStale, watchFollow, type LegLine } from '../../shared/single-route'
   import { ahead as restOf } from '../../shared/walk'
   import { TRAINER_KINDS, trainsFor } from '../../shared/trainers'
   import { className } from '../../shared/characters'
@@ -84,7 +84,7 @@
   // explored: the pieces of each zone's map the character shown has explored (shared/sheet.ts), none to show all explored.
   // character: the model of the one in game (characterOf, shared/character.ts), null when how it looks is not known.
   // library: which library books the character shown has, and which it has handed in (shared/library.ts).
-  let { character = null, explored, library, flights, bind, stone, fast = false, shortestPath = false, planned = $bindable(null), pos, group = [], at: readAt, insideReady, quests = [], fixed = [], side, live = false, inbox = null, removed = [], set = [], gameFollows = null, journey = null, route = noRoute(), guidePlaces = [], guideTarget = null, marked = [], onroute, onloop, onunroute, onnpc, onboss, onsettings, kills, battleground, death = null, parchment, gameTime = null, gameTimeAt, skills, who = '', cls, xpLevel, level, back = $bindable(null), looking = $bindable(null), noted = false, ext = null, onmarks }: { character?: string | null; explored?: Record<string, string[]>; library?: Library; flights?: number[]; bind?: string; stone?: number; fast?: boolean; shortestPath?: boolean; planned?: Journey | null; noted?: boolean; parchment?: Record<string, number[]>; gameTime?: number | null; gameTimeAt?: number; kills?: unknown; battleground?: unknown; skills?: unknown; who?: string; cls?: string; xpLevel?: number | null; level?: number; death?: Death | null; back?: (DeathPlace & { name: string; door: boolean }) | null; looking?: { zone: string; where: string } | null; journey?: Journey | null; guidePlaces?: GuideMark[]; guideTarget?: (GuideTarget & { source: string }) | null; pos: Position | undefined; at: number | undefined; insideReady: boolean; quests?: QuestPin[]; fixed?: FixedPin[]; side?: string; live?: boolean; inbox?: Inbox | null; removed?: string[]; set?: GameMark[]; gameFollows?: Pin | null; route?: Route; marked?: number[]; onroute?: (stop: Stop) => void; onloop?: (stops: Stop[]) => void; onunroute?: (index: number) => void; onnpc?: (pin: FixedPin | null) => void; onboss?: (boss: Boss | null) => void; onsettings?: (category: string) => void; group?: Companion[]; ext?: ExtTold | null; onmarks?: (ids: string[], maps: number[]) => void } = $props()
+  let { character = null, explored, library, flights, bind, stone, fast = false, shortestPath = false, planned = $bindable(null), pos, group = [], at: readAt, insideReady, quests = [], fixed = [], side, live = false, inbox = null, removed = [], set = [], gameFollows = null, followTold = false, journey = null, route = noRoute(), guidePlaces = [], guideTarget = null, marked = [], onroute, onloop, onunroute, onnpc, onboss, onsettings, kills, battleground, death = null, parchment, gameTime = null, gameTimeAt, skills, who = '', cls, xpLevel, level, back = $bindable(null), looking = $bindable(null), noted = false, ext = null, onmarks }: { character?: string | null; explored?: Record<string, string[]>; library?: Library; flights?: number[]; bind?: string; stone?: number; fast?: boolean; shortestPath?: boolean; planned?: Journey | null; noted?: boolean; parchment?: Record<string, number[]>; gameTime?: number | null; gameTimeAt?: number; kills?: unknown; battleground?: unknown; skills?: unknown; who?: string; cls?: string; xpLevel?: number | null; level?: number; death?: Death | null; back?: (DeathPlace & { name: string; door: boolean }) | null; looking?: { zone: string; where: string } | null; journey?: Journey | null; guidePlaces?: GuideMark[]; guideTarget?: (GuideTarget & { source: string }) | null; pos: Position | undefined; at: number | undefined; insideReady: boolean; quests?: QuestPin[]; fixed?: FixedPin[]; side?: string; live?: boolean; inbox?: Inbox | null; removed?: string[]; set?: GameMark[]; gameFollows?: Pin | null; followTold?: boolean; route?: Route; marked?: number[]; onroute?: (stop: Stop) => void; onloop?: (stops: Stop[]) => void; onunroute?: (index: number) => void; onnpc?: (pin: FixedPin | null) => void; onboss?: (boss: Boss | null) => void; onsettings?: (category: string) => void; group?: Companion[]; ext?: ExtTold | null; onmarks?: (ids: string[], maps: number[]) => void } = $props()
 
   const TOP_ZOOM = 7 // the detail of the game itself: the picture of a block is four tiles
   const PARCHMENT_ZOOM = 5 // the detail of the game's map (main/parchment.ts): about 4 yards a pixel
@@ -2505,32 +2505,56 @@
     return planGoalOf(route, stopGoal, followed, followChosenSince)
   })
   // Whether the point the game follows by itself was chosen after the route of another addon came.
-  let followChosenSince = $state(false)
-  let addonRouteSeen: string | null = null, followSeen: string | null = null
+  // Only a change seen while the link was already live, and after the follow state was known, counts
+  // (single-route.ts): on start, after a link drop or a /reload the old point arrives late.
+  const FOLLOW_SETTLE = 45_000 // ms: longer than the addon's 30 s resend of an unchanged section
+  let watch = $state.raw(followWatch())
+  let settleTick = $state(0)
   $effect(() => {
+    if (!live || watch.known) return
+    const timer = setTimeout(() => settleTick++, FOLLOW_SETTLE)
+    return () => clearTimeout(timer)
+  })
+  $effect(() => {
+    void settleTick
     const routeMark = route.owner ? [route.owner, route.stops.map((s) => [s.pin?.m ?? s.continent, s.pin?.x ?? s.at.x, s.pin?.y ?? s.at.y].join(':')).join('|')].join(' ') : ''
     const followMark = gameFollows ? [gameFollows.m, gameFollows.x, gameFollows.y].join(':') : ''
-    if (routeMark !== addonRouteSeen) {
-      addonRouteSeen = routeMark
-      followSeen = followMark
-      followChosenSince = false
-      return
-    }
-    if (followMark !== followSeen) {
-      followSeen = followMark
-      followChosenSince = followMark !== '' && routeMark !== ''
-    }
+    const next = watchFollow(untrack(() => watch), Date.now(), live, followTold, followMark, routeMark, FOLLOW_SETTLE)
+    if (JSON.stringify(next) !== JSON.stringify(untrack(() => watch))) watch = next
   })
+  const followChosenSince = $derived(watch.chosenSince)
   // The legs of the journey Twinmap planned, as lines, to see whether the character is still on it.
   const plannedLines = (): (LegLine | null)[] => {
     const legs = planned ? legsOn(planned, maps) : null
     if (!planned) return []
     if (!legs) return 'legs' in planned ? planned.legs.map(() => null) : []
-    return legs.map((leg) => ({ continent: leg.points[0]!.continent, points: leg.points.map((p) => p.at) }))
+    return legs.map((leg): LegLine => ({ mode: leg.mode, points: leg.points.map((p) => ({ continent: p.continent as Continent, at: p.at })) }))
   }
+  // The in-game arrow follows the stop of the route the game has, before a point followed by itself
+  // (Arrow.lua, ns.Target). A route of another addon that was not sent to the game leaves the arrow on
+  // an old point, while the journey planned here goes to the route's stop. So such a route is sent to
+  // the game, once for each route, unless the player chose to follow a point after the route came.
+  // The route stays "not sent" here: Next stop and the route in the app are as they were.
+  let arrowRouteSent = ''
+  $effect(() => {
+    if (followChosenSince && arrowRouteSent && !route.sent) {
+      // The player chose to follow a point: the route put in the game for the arrow is taken out again.
+      arrowRouteSent = ''
+      if (live) void window.twinmap.sendRoute(false)
+      return
+    }
+    if (!live || !route.owner || route.sent || !route.stops.length || followChosenSince || !maps.length) return
+    const mark = [route.owner, route.next, route.stops.map((s) => [s.pin?.m ?? s.continent, s.pin?.x ?? s.at.x, s.pin?.y ?? s.at.y].join(':')).join('|')].join(' ')
+    if (mark === arrowRouteSent) return
+    const news = routeNews(route, maps, Date.now())
+    if (!news) return
+    arrowRouteSent = mark
+    void window.twinmap.sendRoute(news)
+  })
   const goalKey = (goal: { continent: Continent; at: Point } | null): string => (goal ? `${goal.continent} ${goal.at.x} ${goal.at.y}` : '')
   let shownPlan: { key: string; at: number; seconds: number; modes: string } | null = null // the journey shown: when planned, and how long it was then
   let planning = false, plannedAt = 0
+  let plannedKey = '' // the goal of the last plan asked, to wait PLAN_EVERY before asking again, also after a failure
   let planTick = $state(0) // a plan answered: the effect looks again (the goal may have changed meanwhile)
   // The journey shown goes to the game too (M24-F7), which draws it and has its arrow follow it; the app's main side
   // sends it only when it changed. No journey, or Shortest Path in the game, takes it away; once from the start too,
@@ -2548,9 +2572,10 @@
       if (!goal) (shownPlan = null), (planned = null), sendTrip(null)
       return
     }
-    if (planning || (shownPlan?.key === key && Date.now() - plannedAt < PLAN_EVERY)) return
+    if (planning || (plannedKey === key && Date.now() - plannedAt < PLAN_EVERY)) return
     planning = true
     plannedAt = Date.now()
+    plannedKey = key
     const inn = hearth
     const ask: PlanAsk = {
       from: [here.continent, ...worldOfUnits(here.units), ...(floorAt !== null ? [floorAt] : [])] as PlanAsk['from'],
@@ -2567,7 +2592,7 @@
       planning = false
       planTick++
       if (key !== goalKey(untrack(() => planGoal))) return // planned for a goal that is gone
-      const stale = planned !== null && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY)
+      const stale = planned !== null && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY, untrack(() => pos?.taxi) === true)
       if (!legs) return void ((shownPlan?.key !== key || stale) && ((shownPlan = null), (planned = null), sendTrip(null)))
       const seconds = legs.reduce((sum, leg) => sum + leg.seconds, 0), modes = legs.map((leg) => `${leg.mode} ${leg.name}`).join()
       const left = shownPlan?.key === key ? shownPlan.seconds - (Date.now() - shownPlan.at) / 1000 : Infinity
@@ -2579,7 +2604,7 @@
       // The plan could not be worked out: try again later, and do not keep a journey the character has left.
       planning = false
       planTick++
-      if (planned && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY)) (shownPlan = null), (planned = null), sendTrip(null)
+      if (planned && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY, untrack(() => pos?.taxi) === true)) (shownPlan = null), (planned = null), sendTrip(null)
     })
   })
   const guide = $derived(journey ?? planned)
