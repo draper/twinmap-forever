@@ -18,6 +18,7 @@ test('a point the player chose to follow after the addon route came wins', () =>
 
 test('a sent addon route is the goal too', () => {
   expect(planGoalOf({ ...addon, sent: true, t: 1 }, strange, oldPin, false)).toBe(strange)
+  expect(planGoalOf({ ...addon, sent: true, t: 1 }, strange, oldPin, true)).toBe(strange)
 })
 
 test('a route the player made keeps the old rule', () => {

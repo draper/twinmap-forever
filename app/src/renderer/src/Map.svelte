@@ -57,7 +57,7 @@
   import Glyph from './Glyph.svelte'
   import { drop, gone, still } from './motion'
   import PointLabel from './PointLabel.svelte'
-  import { ARRIVE, legsBetween, noRoute, routeLegs, routeNews, stopAt, type Route, type Stop } from '../../shared/route'
+  import { ARRIVE, legsBetween, noRoute, routeLegs, stopAt, type Route, type Stop } from '../../shared/route'
   import { gatherLoop, LOOP_MINUTES, loopSpeed } from '../../shared/gather-loop'
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
@@ -2530,27 +2530,6 @@
     if (!legs) return 'legs' in planned ? planned.legs.map(() => null) : []
     return legs.map((leg): LegLine => ({ mode: leg.mode, points: leg.points.map((p) => ({ continent: p.continent as Continent, at: p.at })) }))
   }
-  // The in-game arrow follows the stop of the route the game has, before a point followed by itself
-  // (Arrow.lua, ns.Target). A route of another addon that was not sent to the game leaves the arrow on
-  // an old point, while the journey planned here goes to the route's stop. So such a route is sent to
-  // the game, once for each route, unless the player chose to follow a point after the route came.
-  // The route stays "not sent" here: Next stop and the route in the app are as they were.
-  let arrowRouteSent = ''
-  $effect(() => {
-    if (followChosenSince && arrowRouteSent && !route.sent) {
-      // The player chose to follow a point: the route put in the game for the arrow is taken out again.
-      arrowRouteSent = ''
-      if (live) void window.twinmap.sendRoute(false)
-      return
-    }
-    if (!live || !route.owner || route.sent || !route.stops.length || followChosenSince || !maps.length) return
-    const mark = [route.owner, route.next, route.stops.map((s) => [s.pin?.m ?? s.continent, s.pin?.x ?? s.at.x, s.pin?.y ?? s.at.y].join(':')).join('|')].join(' ')
-    if (mark === arrowRouteSent) return
-    const news = routeNews(route, maps, Date.now())
-    if (!news) return
-    arrowRouteSent = mark
-    void window.twinmap.sendRoute(news)
-  })
   const goalKey = (goal: { continent: Continent; at: Point } | null): string => (goal ? `${goal.continent} ${goal.at.x} ${goal.at.y}` : '')
   let shownPlan: { key: string; at: number; seconds: number; modes: string } | null = null // the journey shown: when planned, and how long it was then
   let planning = false, plannedAt = 0

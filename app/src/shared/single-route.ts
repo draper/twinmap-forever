@@ -15,11 +15,12 @@ export interface PlanGoal<P> {
  * player to follow, and "not sent" only means the game has not been given it yet. A point the game
  * follows by itself wins over it only when the player chose that point after the addon's route came
  * (followChosenSince): a point chosen before, or kept from an earlier session, is not a choice against
- * this route. A route the player made keeps the old rule: its next stop, unless it has not been sent
+ * this route. An addon's route that was sent to the game keeps the old rule too: its next stop is the goal.
+ * A route the player made keeps the old rule: its next stop, unless it has not been sent
  * and the game follows a point of its own.
  */
 export function planGoalOf<P, F extends PlanGoal<P>>(route: Route, stop: F | null, followed: F | null, followChosenSince: boolean): F | null {
-  if (stop && route.owner) return followed && followChosenSince ? followed : stop
+  if (stop && route.owner) return followed && followChosenSince && !route.sent ? followed : stop
   if (stop && (route.sent || !followed)) return stop
   return followed
 }
