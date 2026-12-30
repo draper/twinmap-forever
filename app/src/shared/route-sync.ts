@@ -115,3 +115,46 @@ export function watchGameRoute(w: SyncWatch, look: SyncLook): { watch: SyncWatch
   if (look.now - since < wait || look.now - watch.wroteAt < STALE_AFTER) return { watch: { ...watch, key, since }, action: null }
   return { watch: { ...watch, key: '', since: 0 }, action }
 }
+
+/** The main loop runs every 50 ms; this check reads a file, so it looks about once a second. */
+export const SYNC_EVERY = 1000
+
+export interface SyncPoll {
+  watch: SyncWatch
+  at: number
+}
+
+export const syncPoll = (): SyncPoll => ({ watch: syncWatch(), at: -Infinity })
+
+/**
+ * One turn of the main loop. Looks at most once a second, and reads the outbox only when the route kept and the route
+ * the game reports could need a change. Waits are counted from timestamps, so looking less often delays a clear by about
+ * a second at most and never makes it earlier. lastWrite: the number and time of the last route written by this run.
+ */
+export function pollGameRoute(
+  poll: SyncPoll,
+  look: Omit<SyncLook, 'outgoing'>,
+  readOutgoing: () => unknown,
+  lastWrite?: { at: number }
+): { ran: boolean; outgoing: unknown; action: SyncAction } {
+  const now = look.now
+  if (now >= poll.at && now - poll.at < SYNC_EVERY) return { ran: false, outgoing: undefined, action: null }
+  poll.at = now
+  const route = look.route
+  const wanted = look.ready && !look.pending && !!route &&
+    ((!!route.cleared && !route.stops.length) || staleRoute(route, look.gameT))
+  if (!wanted) {
+    poll.watch = { ...poll.watch, key: '', since: 0 }
+    return { ran: true, outgoing: undefined, action: null }
+  }
+  const outgoing = readOutgoing()
+  let watch = poll.watch
+  const wrote = JSON.stringify(outgoing ?? null)
+  if (lastWrite) {
+    // The time of the write itself is known without reading the file on every turn.
+    watch = { ...watch, wrote, wroteAt: lastWrite.at }
+  }
+  const next = watchGameRoute(watch, { ...look, outgoing })
+  poll.watch = next.watch
+  return { ran: true, outgoing, action: next.action }
+}

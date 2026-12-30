@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { addonRoutesFrom, type Asked } from './addon-route'
 import type { GameMap } from './maps'
 import { noRoute, routeFrom, routeNews, unsent, type Route } from './route'
-import { hearAddonChanges, mayClearStale, REPLACE_WITHIN, settled, staleRoute, syncWatch, watchGameRoute, type SyncLook } from './route-sync'
+import { hearAddonChanges, mayClearStale, REPLACE_WITHIN, settled, staleRoute, syncWatch, watchGameRoute, pollGameRoute, syncPoll, type SyncLook } from './route-sync'
 
 const zone = { id: 1443, name: 'Desolace', parent: 0, level: 'zone', continent: 1, rect: { minX: 0, maxX: 1000, minY: 0, maxY: 1000 }, area: 12 } as GameMap
 const maps = [zone]
@@ -193,4 +193,63 @@ test('the main side clears a route an addon cleared, after the moment for its ne
     if (next.action) actions.push([now, next.action])
   }
   expect(actions).toEqual([[8000, 'clear-cleared']])
+})
+
+test('the main loop reads the outbox about once a second, and only when there is something to act on', () => {
+  const leftover: Route = { stops: [{ name: b.title, continent: 1, at: { x: 2, y: 2 }, pin: null }], next: 0, sent: false, owner: 'Questmeister' }
+  const matching: Route = { ...leftover, sent: true, t: 7 }
+  const poll = syncPoll()
+  const write = { at: -Infinity }
+  let reads = 0
+  let outgoing: unknown = { t: 7 }
+  let route: Route = matching
+  let ready = false
+  const actions: unknown[] = []
+  const run = (from: number, to: number): void => {
+    for (let now = from; now < to; now += 50) {
+      const next = pollGameRoute(poll, { now, route, gameT: 7, ready, pending: false }, () => { reads++; return outgoing }, write)
+      if (next.action) {
+        actions.push([now, next.action])
+        outgoing = undefined
+      }
+    }
+  }
+  run(0, 3000)
+  ready = true
+  run(3000, 6000)
+  expect(reads, 'not connected, then the game has the app route').toBe(0)
+
+  route = leftover
+  run(6000, 7000)
+  expect(reads).toBe(1)
+  run(7000, 12000)
+  expect(reads).toBe(6)
+  expect(actions).toEqual([])
+  run(12000, 13000)
+  expect(actions).toEqual([[12000, 'clear-stale']])
+
+  // Already cleared: the game stops reporting the route too.
+  const cleared: Route = { stops: [], next: 0, sent: false, cleared: { owner: 'Questmeister', at: 13000 } }
+  route = cleared
+  outgoing = { t: 8 }
+  write.at = 13200
+  run(13000, 20000)
+  expect(actions).toEqual([[12000, 'clear-stale']])
+  run(20000, 21000)
+  // The write at 13.2 s needs 6 s; the first look after that is at 20 s.
+  expect(actions).toEqual([[12000, 'clear-stale'], [20000, 'clear-cleared']])
+})
+
+test('a route written while a mismatch waits gets its full time to arrive', () => {
+  const leftover: Route = { stops: [{ name: b.title, continent: 1, at: { x: 2, y: 2 }, pin: null }], next: 0, sent: false, owner: 'Questmeister' }
+  const poll = syncPoll()
+  const write = { at: -Infinity }
+  let acted: number | null = null
+  for (let now = 0; now < 15000; now += 50) {
+    if (now === 3000) write.at = now
+    const gameT = now < 3000 ? 6 : 7
+    const next = pollGameRoute(poll, { now, route: leftover, gameT: 6, ready: true, pending: false }, () => ({ t: gameT }), write)
+    if (next.action && acted === null) acted = now
+  }
+  expect(acted).toBe(9000)
 })

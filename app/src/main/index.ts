@@ -8,7 +8,7 @@ import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { keep, keptBookFrom, keptBookOut, keptFor, keptMine } from '../shared/kept'
 import { gameRouteFrom, noRoute, routeNews } from '../shared/route'
-import { syncWatch, watchGameRoute } from '../shared/route-sync'
+import { pollGameRoute, SYNC_EVERY, syncPoll } from '../shared/route-sync'
 import { addonRoutesFrom, hearAddons } from '../shared/addon-route'
 import type { RefreshNotice } from '../shared/single-route'
 import type { GameMap } from '../shared/maps'
@@ -286,7 +286,16 @@ process.on('unhandledRejection', (why) => fault(`unhandled rejection: ${describe
 // Every send to the game goes in the record: its number, the parts it changes by kind (the name of
 // a mark holds its place, which the record does not keep), and how it goes: in how many fonts, or,
 // to an addon from before the fonts carried everything, in the font or in a slot.
+// When this run last wrote a route for the game, so the check for a leftover route need not read the outbox to learn it.
+const routeWrite = { at: -Infinity }
 const send = (addons: string, changed: Record<string, unknown>, fonts: boolean, whole = false): { seq: number } => {
+  try {
+    return sendRecorded(addons, changed, fonts, whole)
+  } finally {
+    if ('route' in changed) routeWrite.at = Date.now()
+  }
+}
+const sendRecorded = (addons: string, changed: Record<string, unknown>, fonts: boolean, whole = false): { seq: number } => {
   const kinds = [...new Set(Object.keys(changed).map((part) => /^[a-z]*/i.exec(part)![0]))].join(' ')
   if (fonts) {
     const sent = sendSignal(addons, changed, whole)
@@ -1505,7 +1514,7 @@ function createWindow(): void {
   // The route in the game follows the app's route: an addon's route left behind in the game is taken away, and so is one
   // an addon cleared, after a moment for the same addon's next route. Done here, not in a window: the window may be hidden
   // or reloaded, and its link updates kept restarting the wait.
-  let routeWatch = syncWatch()
+  const routePoll = syncPoll()
   let routeMaps: { file: string; maps: GameMap[] } | null = null
   const mapsNow = (): GameMap[] | null => {
     const made = tiles.status()
@@ -1521,7 +1530,7 @@ function createWindow(): void {
     return routeMaps.maps
   }
   const syncGameRoute = (snapshot: LinkSnapshot, now: number): void => {
-    if (!gameFolder) return
+    if (!gameFolder || (now >= routePoll.at && now - routePoll.at < SYNC_EVERY)) return
     try {
       const sections = snapshot.state.sections
       const char = sections.char as { name?: unknown } | undefined
@@ -1532,10 +1541,9 @@ function createWindow(): void {
       const done = kept.asked ?? {}
       const pending = !!maps && !!kept.route && hearAddons(kept.route, done, asked, maps, settings.addons?.off ?? []).done !== done
       const addons = addonsFolder(gameFolder)
-      const outgoing = sentParts(addons).route
       const game = gameRouteFrom(sections.route)
-      const next = watchGameRoute(routeWatch, { now, route: kept.route, gameT: game?.t ?? null, outgoing, ready, pending: pending || (!!kept.route?.cleared && !maps) })
-      routeWatch = next.watch
+      const next = pollGameRoute(routePoll, { now, route: kept.route, gameT: game?.t ?? null, ready, pending }, () => sentParts(addons).route, routeWrite)
+      const outgoing = next.outgoing
       if (!next.action) return
       if (next.action === 'clear-cleared') {
         kept = keep(kept, 'route', noRoute())
