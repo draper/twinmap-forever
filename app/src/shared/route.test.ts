@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { GameMap } from './maps'
-import { addStop, advance, bandOf, followed, gameRouteFrom, inWalkOrder, legsBetween, MAX_STOPS, moveStop, noRoute, removeStop, routeFrom, routeLegs, routeNews, stopAt, type Route, type Stop } from './route'
+import { addStop, advance, bandOf, followed, gameRouteFrom, inWalkOrder, legsBetween, MAX_STOPS, moveStop, noRoute, removeStop, routeFrom, routeLegs, unsent, routeNews, stopAt, type Route, type Stop } from './route'
 
 const stop = (name: string, x: number, y = 0, continent: 0 | 1 = 0): Stop => ({ name, continent, at: { x, y }, pin: { m: 1432, x: 10, y: 20 } })
 const five = (): Route => ['a', 'b', 'c', 'd', 'e'].reduce((route, name, i) => addStop(route, stop(name, i)), noRoute())
@@ -143,4 +143,17 @@ test('the legs of a loop go all the way round, from the last stop done or from t
   expect(names({ ...five(), loop: true }, false)).toBe('ea ab bc cd de')
   expect(names({ ...five(), loop: true, next: 2 }, false)).toBe('bc cd de ea ab')
   expect(names({ ...five(), loop: true, next: 2 }, true)).toBe('cd de ea ab')
+})
+
+test('a route taken out of the game by a point sent there stays in Next stop, not sent, and can be sent again', () => {
+  const sent: Route = { ...five(), next: 2, sent: true, t: 42, owner: 'Questmeister' }
+  const kept = unsent(sent)
+  expect(kept.stops).toBe(sent.stops)
+  expect(kept.next).toBe(2)
+  expect(kept.sent).toBe(false)
+  expect(kept.t).toBeUndefined()
+  expect(kept.owner).toBe('Questmeister')
+  expect(routeNews(kept, [], 7)).toBe(routeNews({ ...kept }, [], 7))
+  const already: Route = { ...five(), sent: false }
+  expect(unsent(already)).toBe(already)
 })

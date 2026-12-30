@@ -1261,6 +1261,12 @@ function createWindow(): void {
     const sent = sendParts({ act: click.act })
     return 'error' in sent ? sent : { ...sent, t: click.t }
   })
+  // The player sent the route, or a point, to the game: every screen plans its journey afresh. Not kept for a screen that opens later.
+  asks('refresh-routes', (asked: unknown): void => {
+    const sent = asked === 'pin' ? 'pin' : 'route'
+    if (!win.isDestroyed()) win.webContents.send('refresh-routes', sent)
+    lan?.tellNow('refresh-routes', sent)
+  })
   // The journey planned without Shortest Path (M24-F7): to the game only when it changed (trip.ts), taken away with false.
   asks('send-trip', (asked: unknown): void => {
     if (!gameFolder) return

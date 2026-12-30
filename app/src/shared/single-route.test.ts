@@ -304,3 +304,17 @@ test('a taxi holds the plan shown for the same goal, and nothing else', () => {
   expect(holdOnTaxi(false, false, true)).toBe(false)
   expect(holdOnTaxi(false, true, true)).toBe(false)
 })
+
+test('after a point is sent to the game, the route it took out of the game no longer wins over that point', () => {
+  const pin = oldPin
+  // Sent route: its next stop is the goal, even if a point is followed.
+  expect(planGoalOf({ ...addon, sent: true, t: 1 }, strange, pin, true)).toBe(strange)
+  // The point sent: the route is kept, not sent, and the point chosen now is the goal.
+  expect(planGoalOf({ ...addon, sent: false }, strange, pin, true)).toBe(pin)
+  const mine: Route = { stops: addon.stops, next: 0, sent: false }
+  expect(planGoalOf(mine, strange, pin, false)).toBe(pin)
+})
+
+test('a sent route stays the goal over a point followed from before, once that point is let go nothing else is planned', () => {
+  expect(planGoalOf({ ...addon, sent: true, t: 1 }, strange, null, false)).toBe(strange)
+})
