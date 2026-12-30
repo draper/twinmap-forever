@@ -27,7 +27,8 @@ export function replacementForGame(before: Route, after: Route, asked: AddonRout
   if (after.sent || !after.owner) return after
   if (before.stops.length && before.owner === after.owner && following) return { ...after, resend: true }
   const cleared = before.cleared
-  if (!before.stops.length && cleared && cleared.owner === after.owner && now - cleared.at <= REPLACE_WITHIN && now >= cleared.at - 1000)
+  // Whether the clear is still waiting is decided by the main side, which ends it: no clock of a screen is compared.
+  if (!before.stops.length && cleared && cleared.owner === after.owner)
     return { ...after, resend: true }
   return after
 }
@@ -43,14 +44,19 @@ export function hearAddonChanges(route: Route, done: Asked, asked: AddonRoute[],
   return current
 }
 
-/** Whether a route the game holds is not the route the app gave it. Unfinished changes wait for their own handling. */
+/**
+ * Whether a route the game holds was left behind by an addon change: the app's route is an addon's and was not sent,
+ * or it was sent under another number. A route the player made or edited keeps the game's route, as it always did,
+ * until the player sends, clears it, or sends a point. Unfinished changes wait for their own handling.
+ */
 export function staleRoute(route: Route | null, gameT: number | null | undefined): boolean {
   if (!route || gameT == null) return false
   if (route.resend || route.cleared || route.again) return false
-  return !(route.sent && route.stops.length > 0 && route.t === gameT)
+  if (route.sent && route.stops.length > 0) return route.t !== gameT
+  return !!route.owner && route.stops.length > 0
 }
 
-/** Whether main may take the game's route away now. outgoing: the route last written for the game. */
+/** Whether the game's route may be taken away now. outgoing: the route last written for the game. */
 export function mayClearStale(route: Route | null, gameT: number | null, outgoing: unknown): boolean {
   if (!staleRoute(route, gameT)) return false
   if (typeof outgoing !== 'object' || !outgoing) return false // already taken away
@@ -58,4 +64,54 @@ export function mayClearStale(route: Route | null, gameT: number | null, outgoin
   // A newer route that is the app's own may still be on its way to the game.
   if (route?.sent && route.t === t) return false
   return true
+}
+
+/** What the app's main side knows each time it looks. */
+export interface SyncLook {
+  now: number
+  /** The route the app keeps; null when none was ever kept. */
+  route: Route | null
+  gameT: number | null
+  outgoing: unknown
+  /** Connected, not paused, the character known and its kept route in sight, no character change still to tell the game. */
+  ready: boolean
+  /** Addon route requests not yet taken into the kept route. */
+  pending: boolean
+}
+
+export interface SyncWatch {
+  key: string
+  since: number
+  /** When a route or a point was last written for the game, as seen here. */
+  wrote: string
+  wroteAt: number
+}
+
+export const syncWatch = (): SyncWatch => ({ key: '', since: 0, wrote: '', wroteAt: -Infinity })
+
+export type SyncAction = 'clear-stale' | 'clear-cleared' | null
+
+/**
+ * One look, from the main side, at whether the game holds a route the app no longer has. The wait is counted from the
+ * first look that saw this same mismatch, so looks that keep coming change nothing. Gives the next watch and what to do.
+ */
+export function watchGameRoute(w: SyncWatch, look: SyncLook): { watch: SyncWatch; action: SyncAction } {
+  const wrote = JSON.stringify(look.outgoing ?? null)
+  const watch = wrote === w.wrote ? { ...w } : { ...w, wrote, wroteAt: look.now }
+  const idle = { watch: { ...watch, key: '', since: 0 }, action: null }
+  const route = look.route
+  if (!look.ready || !route || look.pending) return idle
+  let key = '', wait = STALE_AFTER, action: SyncAction = null
+  if (route.cleared && !route.stops.length) {
+    key = 'cleared ' + JSON.stringify(route.cleared)
+    wait = REPLACE_WITHIN
+    action = 'clear-cleared'
+  } else if (look.gameT != null && mayClearStale(route, look.gameT, look.outgoing)) {
+    key = 'stale ' + look.gameT + ' ' + JSON.stringify([route.owner ?? '', route.sent, route.t ?? null, route.stops.map((s) => [s.name, s.continent, s.at.x, s.at.y])])
+    action = 'clear-stale'
+  }
+  if (!action) return idle
+  const since = watch.key === key ? watch.since : look.now
+  if (look.now - since < wait || look.now - watch.wroteAt < STALE_AFTER) return { watch: { ...watch, key, since }, action: null }
+  return { watch: { ...watch, key: '', since: 0 }, action }
 }

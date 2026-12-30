@@ -14,7 +14,7 @@
   import type { LogQuest, QuestPin } from '../../shared/quests'
   import type { FixedPin } from '../../shared/services'
   import { addStop, advance, followed, gameRouteFrom, moveStop, noRoute, removeStop, routeFrom, routeNews, unsent, type Route } from '../../shared/route'
-  import { hearAddonChanges, REPLACE_WITHIN, settled, STALE_AFTER, staleRoute } from '../../shared/route-sync'
+  import { hearAddonChanges, settled } from '../../shared/route-sync'
   import { routesSent } from './refresh.svelte'
   import { addonRoutesFrom, askedFrom, hearAddons } from '../../shared/addon-route'
   import type { GameMap } from '../../shared/maps'
@@ -302,6 +302,8 @@
         const answer = news ? await window.twinmap.sendRoute(news) : { error: '' }
         const current = keptRoute.value
         if (untrack(() => char?.name) !== who) return
+        // A step of the addon landed while this was written: the game has the older stop. It is sent again, from the new stop.
+        if (same() && current.next !== r.next) return
         if (same()) {
           if (!news || 'error' in answer) {
             setRoute(settled(current))
@@ -311,8 +313,8 @@
           setRoute({ ...settled(current), sent: true, t })
           void window.twinmap.sendUnfollow()
           routesSent('route')
-        } else if (news && !('error' in answer) && !current.resend && !current.sent) {
-          // The player cleared it or chose a pin, or the player changed the route, while it was being sent.
+        } else if (news && !('error' in answer) && !current.resend && !current.sent && (!current.stops.length || current.owner)) {
+          // The player cleared it or chose a pin while it was being sent. A route the player edited stays as it is, as edits always did.
           void window.twinmap.sendRoute(false)
         }
       } catch {
@@ -324,34 +326,6 @@
         replacing = false
       }
     })()
-  })
-
-  // An addon cleared the route the player sent: wait a moment for the same addon's new route, then take it from the game.
-  $effect(() => {
-    const cleared = route.cleared
-    if (!syncReady || !cleared) return
-    const wait = Math.max(0, Math.min(REPLACE_WITHIN, cleared.at + REPLACE_WITHIN - Date.now()))
-    const timer = setTimeout(() => {
-      if (JSON.stringify(keptRoute.value.cleared) !== JSON.stringify(cleared)) return
-      setRoute(noRoute())
-      void window.twinmap.sendRoute(false)
-    }, wait)
-    return () => clearTimeout(timer)
-  })
-
-  // Whatever else changed the route: a route in the game that is not the app's is taken away, once everything is known.
-  let staleTick = $state(0)
-  $effect(() => {
-    void staleTick
-    const r = route, game = gameRoute
-    if (!syncReady || replacing || !game || !staleRoute(r, game.t)) return
-    if (ext && hearAddons(r, keptAsked.value, addonRoutes, maps, ext.off).done !== keptAsked.value) return
-    void char?.name
-    const timer = setTimeout(() => {
-      void window.twinmap.clearStaleRoute?.(game.t)
-      staleTick++
-    }, STALE_AFTER)
-    return () => clearTimeout(timer)
   })
 
   // The game may still have the route as it was before the last change here: it is let go there too.

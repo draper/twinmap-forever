@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { addonRoutesFrom, type Asked } from './addon-route'
 import type { GameMap } from './maps'
 import { noRoute, routeFrom, routeNews, unsent, type Route } from './route'
-import { hearAddonChanges, mayClearStale, REPLACE_WITHIN, settled, staleRoute } from './route-sync'
+import { hearAddonChanges, mayClearStale, REPLACE_WITHIN, settled, staleRoute, syncWatch, watchGameRoute, type SyncLook } from './route-sync'
 
 const zone = { id: 1443, name: 'Desolace', parent: 0, level: 'zone', continent: 1, rect: { minX: 0, maxX: 1000, minY: 0, maxY: 1000 }, area: 12 } as GameMap
 const maps = [zone]
@@ -79,8 +79,9 @@ test('an addon clearing its route clears the game, and a route sent at once afte
   alone.play({ stops: [a], least: 1 })
   alone.send()
   alone.play({ none: true }, 1000)
-  expect(alone.play({ stops: [b], least: 1 }, 1000 + REPLACE_WITHIN + 1).resend).toBeUndefined()
-  expect(staleRoute(noRoute(), 50)).toBe(true)
+  // The clocks of screens are not compared: while the clear still waits, a route of the same addon replaces it, whatever the time said.
+  expect(alone.play({ stops: [b], least: 1 }, 1000 + REPLACE_WITHIN + 1).resend).toBe(true)
+  expect(staleRoute(noRoute(), 50), 'an empty route may be the player ending or clearing it: the game keeps its route, as before').toBe(false)
 
   const expired = game()
   expired.play({ stops: [a], least: 1 })
@@ -115,10 +116,81 @@ test('a route in the game that is not the app route is taken away, without touch
   expect(staleRoute(unsentRoute, 50)).toBe(true)
   expect(staleRoute(sent, 40)).toBe(true)
   expect(mayClearStale(unsentRoute, 50, { t: 50 })).toBe(true)
-  expect(mayClearStale(noRoute(), 50, { t: 50 })).toBe(true)
+  expect(mayClearStale(noRoute(), 50, { t: 50 })).toBe(false)
   expect(mayClearStale(sent, 40, { t: 50 }), 'the app route is on its way').toBe(false)
   expect(mayClearStale(noRoute(), 50, undefined), 'already taken away').toBe(false)
   expect(mayClearStale({ ...unsentRoute, resend: true }, 50, { t: 50 })).toBe(false)
   expect(mayClearStale(null, 50, { t: 50 })).toBe(false)
   expect(staleRoute({ ...unsentRoute, loop: true, again: true }, 50), 'a gathering loop starts over by itself').toBe(false)
+})
+
+test('a route the player edited stays in the game, as it did before; one an addon left behind does not', () => {
+  const edited: Route = { stops: [{ name: b.title, continent: 1, at: { x: 2, y: 2 }, pin: null }], next: 0, sent: false }
+  expect(staleRoute(edited, 50)).toBe(false)
+  expect(mayClearStale(edited, 50, { t: 50 })).toBe(false)
+  const addon: Route = { ...edited, owner: 'Questmeister' }
+  expect(staleRoute(addon, 50)).toBe(true)
+  expect(staleRoute({ ...edited, sent: true, t: 40 }, 50), 'sent under another number').toBe(true)
+})
+
+test('the main side takes a leftover route from the game even while it looks many times a second', () => {
+  const leftover: Route = { stops: [{ name: b.title, continent: 1, at: { x: 2, y: 2 }, pin: null }], next: 0, sent: false, owner: 'Questmeister' }
+  const look = (now: number, more: Partial<SyncLook> = {}): SyncLook => ({ now, route: leftover, gameT: 1798669609375, outgoing: { t: 1798669609375 }, ready: true, pending: false, ...more })
+  let w = syncWatch()
+  const actions: unknown[] = []
+  // Looks every 50 ms, as the main loop does, each with fresh objects, for 5 s: nothing yet.
+  for (let now = 0; now < 5000; now += 50) {
+    const next = watchGameRoute(w, look(now))
+    w = next.watch
+    if (next.action) actions.push([now, next.action])
+  }
+  expect(actions).toEqual([])
+  for (let now = 5000; now <= 7000; now += 50) {
+    const next = watchGameRoute(w, look(now))
+    w = next.watch
+    if (next.action) actions.push([now, next.action])
+  }
+  expect(actions).toEqual([[6000, 'clear-stale']])
+  // Taken away: the outbox no longer holds a route, and nothing is sent again.
+  for (let now = 7050; now < 20000; now += 50) {
+    const next = watchGameRoute(w, look(now, { outgoing: undefined, gameT: null }))
+    w = next.watch
+    expect(next.action).toBeNull()
+  }
+})
+
+test('the main side waits while the state is not known, and starts the wait again when it changes', () => {
+  const leftover: Route = { stops: [{ name: b.title, continent: 1, at: { x: 2, y: 2 }, pin: null }], next: 0, sent: false, owner: 'Questmeister' }
+  const look = (now: number, more: Partial<SyncLook> = {}): SyncLook => ({ now, route: leftover, gameT: 7, outgoing: { t: 7 }, ready: true, pending: false, ...more })
+  let w = syncWatch()
+  for (let now = 0; now < 20000; now += 50) {
+    const next = watchGameRoute(w, look(now, { ready: now > 10000 }))
+    w = next.watch
+    if (now < 16050) expect(next.action).toBeNull()
+    if (now === 16050) expect(next.action).toBe('clear-stale')
+  }
+  w = syncWatch()
+  for (let now = 0; now < 9000; now += 50) expect(watchGameRoute(w, look(now, { pending: true })).action).toBeNull()
+  // A route written for the game a moment ago is given time to arrive.
+  w = syncWatch()
+  w = watchGameRoute(w, look(0, { outgoing: { t: 6 } })).watch
+  let acted: number | null = null
+  for (let now = 50; now < 12000; now += 50) {
+    const next = watchGameRoute(w, look(now, { outgoing: now < 3000 ? { t: 6 } : { t: 7 } }))
+    w = next.watch
+    if (next.action && acted === null) acted = now
+  }
+  expect(acted).toBe(9000)
+})
+
+test('the main side clears a route an addon cleared, after the moment for its next route', () => {
+  const cleared: Route = { stops: [], next: 0, sent: false, cleared: { owner: 'Questmeister', at: 1000 } }
+  let w = syncWatch()
+  const actions: unknown[] = []
+  for (let now = 2000; now < 12000; now += 50) {
+    const next = watchGameRoute(w, { now, route: cleared, gameT: 50, outgoing: { t: 50 }, ready: true, pending: false })
+    w = next.watch
+    if (next.action) actions.push([now, next.action])
+  }
+  expect(actions).toEqual([[8000, 'clear-cleared']])
 })

@@ -7,8 +7,9 @@ import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { keep, keptBookFrom, keptBookOut, keptFor, keptMine } from '../shared/kept'
-import { gameRouteFrom, routeNews } from '../shared/route'
-import { mayClearStale } from '../shared/route-sync'
+import { gameRouteFrom, noRoute, routeNews } from '../shared/route'
+import { syncWatch, watchGameRoute } from '../shared/route-sync'
+import { addonRoutesFrom, hearAddons } from '../shared/addon-route'
 import type { RefreshNotice } from '../shared/single-route'
 import type { GameMap } from '../shared/maps'
 import { burnt } from '../shared/hdr'
@@ -1132,7 +1133,6 @@ function createWindow(): void {
       const maps = route && made.state === 'ready' ? (JSON.parse(readFileSync(join(made.folder, MAPS_FILE), 'utf8')) as GameMap[]) : []
       const news = route && routeNews(route, maps, route.t ?? Date.now())
       send(addons, { pin: false, guidecmd: false, route: news ?? false, ...marks }, addonHearsFonts(gameFolder), true)
-      navigationSentAt = Date.now()
       return true
     } catch {
       return false // the way to the game is not there yet
@@ -1214,13 +1214,10 @@ function createWindow(): void {
   // Send to game: a point of the map becomes a pin in the game. The answer is the number of the
   // send, which the addon tells back on the strip once it has it, or what went wrong.
   type Sent = { seq: number } | { error: string }
-  let navigationSentAt = 0
   const sendParts = (parts: Record<string, unknown> | null): Sent => {
     if (!parts || !gameFolder) return { error: t('app.main.nothingToSend') }
     try {
-      const sent = send(addonsFolder(gameFolder), parts, addonHearsFonts(gameFolder))
-      if ('route' in parts || 'pin' in parts) navigationSentAt = Date.now()
-      return { seq: sent.seq }
+      return { seq: send(addonsFolder(gameFolder), parts, addonHearsFonts(gameFolder)).seq }
     } catch {
       return { error: t('app.main.cannotWrite') }
     }
@@ -1266,19 +1263,6 @@ function createWindow(): void {
     if (!click) return { error: t('app.ext.actGone') }
     const sent = sendParts({ act: click.act })
     return 'error' in sent ? sent : { ...sent, t: click.t }
-  })
-  // The window saw a route in the game that is not its own. Checked here against what the app keeps and what was written last.
-  asks('clear-stale-route', (asked: unknown): void => {
-    if (!gameFolder || typeof asked !== 'number' || gameBehind || paused || Date.now() - navigationSentAt < 5000) return
-    try {
-      const game = gameRouteFrom(link.snapshot().state.sections.route)
-      if (!game || game.t !== asked) return
-      const char = link.snapshot().state.sections.char as { name?: unknown } | undefined
-      if (typeof char?.name !== 'string' || (book.who && book.who !== char.name)) return
-      if (mayClearStale(kept.route, game.t, sentParts(addonsFolder(gameFolder)).route)) sendParts({ route: false })
-    } catch {
-      // looked at again later
-    }
   })
   // The player sent the route, or a point, to the game: every screen plans its journey afresh. Not kept for a screen that opens later.
   asks('refresh-routes', (asked: unknown): void => {
@@ -1518,10 +1502,61 @@ function createWindow(): void {
     taken = true
     sentKey = ''
   })
+  // The route in the game follows the app's route: an addon's route left behind in the game is taken away, and so is one
+  // an addon cleared, after a moment for the same addon's next route. Done here, not in a window: the window may be hidden
+  // or reloaded, and its link updates kept restarting the wait.
+  let routeWatch = syncWatch()
+  let routeMaps: { file: string; maps: GameMap[] } | null = null
+  const mapsNow = (): GameMap[] | null => {
+    const made = tiles.status()
+    if (made.state !== 'ready') return null
+    const file = join(made.folder, MAPS_FILE)
+    if (routeMaps?.file !== file) {
+      try {
+        routeMaps = { file, maps: JSON.parse(readFileSync(file, 'utf8')) as GameMap[] }
+      } catch {
+        return null
+      }
+    }
+    return routeMaps.maps
+  }
+  const syncGameRoute = (snapshot: LinkSnapshot, now: number): void => {
+    if (!gameFolder) return
+    try {
+      const sections = snapshot.state.sections
+      const char = sections.char as { name?: unknown } | undefined
+      const who = typeof char?.name === 'string' ? char.name : ''
+      const maps = mapsNow()
+      const ready = !!who && !!maps && !gameBehind && !paused && linkStatus(snapshot, now).kind === 'connected' && (!book.who || book.who === who)
+      const asked = addonRoutesFrom(sections.addonroute)
+      const done = kept.asked ?? {}
+      const pending = !!maps && !!kept.route && hearAddons(kept.route, done, asked, maps, settings.addons?.off ?? []).done !== done
+      const addons = addonsFolder(gameFolder)
+      const outgoing = sentParts(addons).route
+      const game = gameRouteFrom(sections.route)
+      const next = watchGameRoute(routeWatch, { now, route: kept.route, gameT: game?.t ?? null, outgoing, ready, pending: pending || (!!kept.route?.cleared && !maps) })
+      routeWatch = next.watch
+      if (!next.action) return
+      if (next.action === 'clear-cleared') {
+        kept = keep(kept, 'route', noRoute())
+        book = keptMine({ ...book, kept })
+        writeKept()
+        tellKept()
+      }
+      if (typeof outgoing === 'object' && outgoing) {
+        send(addons, { route: false }, addonHearsFonts(gameFolder))
+        record.say(next.action === 'clear-cleared' ? 'route: taken from the game, the addon cleared it' : 'route: taken from the game, the app no longer has it')
+      }
+    } catch {
+      // looked at again
+    }
+  }
+
   // What main reads of the sections, each when it is another object (game.ts keeps a section sent again the same).
   let inboxSeen: unknown, heardLast = '', killsSeen: unknown, sheetSeen: unknown, questsSeen: unknown[] = []
   const show = setInterval(() => {
     const snapshot = link.snapshot(), sections = snapshot.state.sections, now = Date.now()
+    syncGameRoute(snapshot, now)
     // What the addon says it has of the sends: the font is written again when it needs something else.
     if (gameFolder && sections.inbox !== inboxSeen) {
       inboxSeen = sections.inbox
