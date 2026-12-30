@@ -62,6 +62,7 @@
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
   import { journeyOf, type PlanAsk, type PlanLeg } from '../../shared/plan'
+  import { keepShown, planGoalOf, planStale, type LegLine } from '../../shared/single-route'
   import { ahead as restOf } from '../../shared/walk'
   import { TRAINER_KINDS, trainsFor } from '../../shared/trainers'
   import { className } from '../../shared/characters'
@@ -2498,10 +2499,35 @@
   const planGoal = $derived.by((): { pin: Pin; continent: Continent; at: Point } | null => {
     if (shortestPath || !live || (side !== 'A' && side !== 'H')) return null
     const stop = route.stops[route.next]
-    if (stop?.pin && (route.sent || !gameFollows)) return { pin: { ...stop.pin, name: stop.name }, continent: stop.continent, at: stop.at }
+    const stopGoal = stop?.pin ? { pin: { ...stop.pin, name: stop.name }, continent: stop.continent, at: stop.at } : null
     const loose = gameFollows && pinOfMark(maps, gameFollows)
-    return loose && gameFollows ? { pin: gameFollows, continent: loose.continent, at: loose.at } : null
+    const followed = loose && gameFollows ? { pin: gameFollows, continent: loose.continent, at: loose.at } : null
+    return planGoalOf(route, stopGoal, followed, followChosenSince)
   })
+  // Whether the point the game follows by itself was chosen after the route of another addon came.
+  let followChosenSince = $state(false)
+  let addonRouteSeen: string | null = null, followSeen: string | null = null
+  $effect(() => {
+    const routeMark = route.owner ? [route.owner, route.stops.map((s) => [s.pin?.m ?? s.continent, s.pin?.x ?? s.at.x, s.pin?.y ?? s.at.y].join(':')).join('|')].join(' ') : ''
+    const followMark = gameFollows ? [gameFollows.m, gameFollows.x, gameFollows.y].join(':') : ''
+    if (routeMark !== addonRouteSeen) {
+      addonRouteSeen = routeMark
+      followSeen = followMark
+      followChosenSince = false
+      return
+    }
+    if (followMark !== followSeen) {
+      followSeen = followMark
+      followChosenSince = followMark !== '' && routeMark !== ''
+    }
+  })
+  // The legs of the journey Twinmap planned, as lines, to see whether the character is still on it.
+  const plannedLines = (): (LegLine | null)[] => {
+    const legs = planned ? legsOn(planned, maps) : null
+    if (!planned) return []
+    if (!legs) return 'legs' in planned ? planned.legs.map(() => null) : []
+    return legs.map((leg) => ({ continent: leg.points[0]!.continent, points: leg.points.map((p) => p.at) }))
+  }
   const goalKey = (goal: { continent: Continent; at: Point } | null): string => (goal ? `${goal.continent} ${goal.at.x} ${goal.at.y}` : '')
   let shownPlan: { key: string; at: number; seconds: number; modes: string } | null = null // the journey shown: when planned, and how long it was then
   let planning = false, plannedAt = 0
@@ -2541,13 +2567,19 @@
       planning = false
       planTick++
       if (key !== goalKey(untrack(() => planGoal))) return // planned for a goal that is gone
-      if (!legs) return void (shownPlan?.key !== key && ((shownPlan = null), (planned = null), sendTrip(null)))
+      const stale = planned !== null && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY)
+      if (!legs) return void ((shownPlan?.key !== key || stale) && ((shownPlan = null), (planned = null), sendTrip(null)))
       const seconds = legs.reduce((sum, leg) => sum + leg.seconds, 0), modes = legs.map((leg) => `${leg.mode} ${leg.name}`).join()
       const left = shownPlan?.key === key ? shownPlan.seconds - (Date.now() - shownPlan.at) / 1000 : Infinity
-      if (shownPlan?.key === key && shownPlan.modes !== modes && left - seconds < Math.min(SAVES, SAVES_PART * left)) return
+      if (keepShown(shownPlan?.key === key, stale, shownPlan?.modes !== modes, left, seconds, SAVES, SAVES_PART)) return
       shownPlan = { key, at: Date.now(), seconds, modes }
       planned = journeyOf(legs, goal.pin)
       sendTrip(legs)
+    }, () => {
+      // The plan could not be worked out: try again later, and do not keep a journey the character has left.
+      planning = false
+      planTick++
+      if (planned && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY)) (shownPlan = null), (planned = null), sendTrip(null)
     })
   })
   const guide = $derived(journey ?? planned)
