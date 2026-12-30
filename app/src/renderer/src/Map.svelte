@@ -62,7 +62,7 @@
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
   import { journeyOf, type PlanAsk, type PlanLeg } from '../../shared/plan'
-  import { followWatch, keepShown, planGoalOf, planStale, watchFollow, type LegLine } from '../../shared/single-route'
+  import { followWatch, holdOnTaxi, keepShown, linesOfPlan, planGoalOf, planStale, watchFollow, type LegLine } from '../../shared/single-route'
   import { ahead as restOf } from '../../shared/walk'
   import { TRAINER_KINDS, trainsFor } from '../../shared/trainers'
   import { className } from '../../shared/characters'
@@ -2525,13 +2525,15 @@
   const followChosenSince = $derived(watch.chosenSince)
   // The legs of the journey Twinmap planned, as lines, to see whether the character is still on it.
   const plannedLines = (): (LegLine | null)[] => {
+    // The planner's own ends: a ship's drawn way is its whole round.
+    if (planned && shownPlan) return linesOfPlan(shownPlan.legs)
     const legs = planned ? legsOn(planned, maps) : null
     if (!planned) return []
     if (!legs) return 'legs' in planned ? planned.legs.map(() => null) : []
     return legs.map((leg): LegLine => ({ mode: leg.mode, points: leg.points.map((p) => ({ continent: p.continent as Continent, at: p.at })) }))
   }
   const goalKey = (goal: { continent: Continent; at: Point } | null): string => (goal ? `${goal.continent} ${goal.at.x} ${goal.at.y}` : '')
-  let shownPlan: { key: string; at: number; seconds: number; modes: string } | null = null // the journey shown: when planned, and how long it was then
+  let shownPlan: { key: string; at: number; seconds: number; modes: string; legs: PlanLeg[]; origin: { continent: Continent; units: Point } } | null = null // the journey shown: when planned, and how long it was then
   let planning = false, plannedAt = 0
   let plannedKey = '' // the goal of the last plan asked, to wait PLAN_EVERY before asking again, also after a failure
   let planTick = $state(0) // a plan answered: the effect looks again (the goal may have changed meanwhile)
@@ -2567,23 +2569,33 @@
       // The stone: ready at a second of the server's clock, which is the world's.
       ...(inn && stone !== undefined && { hearth: { at: [inn.continent, ...worldOfUnits(inn)], name: inn.name, ready: stone ? Math.max(0, stone - Date.now() / 1000) : 0 } }),
     }
+    const origin = { continent: here.continent, units: { x: here.units.x, y: here.units.y } }
+    const askedOnTaxi = untrack(() => pos?.taxi) === true
+    const shownStale = (): boolean => planned !== null && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY, untrack(() => pos?.taxi) === true, shownPlan?.origin ?? null)
     void window.twinmap.plan(ask).then((legs: PlanLeg[] | null) => {
       planning = false
       planTick++
       if (key !== goalKey(untrack(() => planGoal))) return // planned for a goal that is gone
-      const stale = planned !== null && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY, untrack(() => pos?.taxi) === true)
+      const taxi = untrack(() => pos?.taxi) === true
+      // On landing, a plan asked in mid-air is dropped too, and the next look plans from the ground.
+      if (holdOnTaxi(planned !== null, shownPlan?.key === key, taxi, askedOnTaxi)) {
+        if (!taxi) plannedAt = 0
+        return
+      }
+      const stale = shownStale()
       if (!legs) return void ((shownPlan?.key !== key || stale) && ((shownPlan = null), (planned = null), sendTrip(null)))
       const seconds = legs.reduce((sum, leg) => sum + leg.seconds, 0), modes = legs.map((leg) => `${leg.mode} ${leg.name}`).join()
       const left = shownPlan?.key === key ? shownPlan.seconds - (Date.now() - shownPlan.at) / 1000 : Infinity
       if (keepShown(shownPlan?.key === key, stale, shownPlan?.modes !== modes, left, seconds, SAVES, SAVES_PART)) return
-      shownPlan = { key, at: Date.now(), seconds, modes }
+      shownPlan = { key, at: Date.now(), seconds, modes, legs, origin }
       planned = journeyOf(legs, goal.pin)
       sendTrip(legs)
     }, () => {
       // The plan could not be worked out: try again later, and do not keep a journey the character has left.
       planning = false
       planTick++
-      if (planned && planStale(plannedLines(), untrack(() => me), OFF_THE_WAY, untrack(() => pos?.taxi) === true)) (shownPlan = null), (planned = null), sendTrip(null)
+      if (holdOnTaxi(planned !== null, shownPlan?.key === key, untrack(() => pos?.taxi) === true, askedOnTaxi)) return
+      if (shownStale()) (shownPlan = null), (planned = null), sendTrip(null)
     })
   })
   const guide = $derived(journey ?? planned)
